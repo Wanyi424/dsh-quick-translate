@@ -3,7 +3,7 @@ import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rmdir, unl
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { MAX_PROMPT, type HistoryPage, type Migration, type PromptMode, type Settings, type SettingsUpdate, type Translation } from './contracts';
+import { MAX_PROMPT, MAX_QUERY, type HistoryPage, type Migration, type PromptMode, type Settings, type SettingsUpdate, type Summary, type Translation } from './contracts';
 import { DEFAULT_PROMPT, DEFAULT_PROMPT_FILE } from './prompts';
 import { translationDataDirectory } from './data-paths';
 
@@ -12,6 +12,15 @@ const owned = (name: string) => name.endsWith('.json') && ID.test(name.slice(0, 
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 /** One-line list label; the full text stays in the record file. */
 const line = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, 80);
+/** One-line, case-folded text used for searching, with the same whitespace folding as the list label. */
+const fold = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
+/** A one-line window around the first match: the keyword sits near the front of the row, where it stays visible. */
+function excerpt(text: string, needle: string) {
+  const one = text.replace(/\s+/g, ' ').trim(), at = one.toLowerCase().indexOf(needle);
+  if (at < 0) return undefined;
+  const start = Math.max(0, at - 6), end = Math.min(one.length, at + needle.length + 30);
+  return `${start > 0 ? '…' : ''}${one.slice(start, end)}${end < one.length ? '…' : ''}`;
+}
 /** The shape of every record file. Anything else is refused, whether read from disk or handed back to undo a delete. */
 const wellFormed = (record: Translation | null, id: string) => !!record && record.id === id && typeof record.source === 'string' && typeof record.result === 'string' && typeof record.prompt === 'string' && typeof record.createdAt === 'string' && typeof record.model === 'string' && typeof record.provider === 'string' && typeof record.modelName === 'string' && ['running', 'completed', 'stopped', 'failed', 'interrupted'].includes(record.status);
 export async function atomicText(file: string, text: string) {
@@ -142,6 +151,31 @@ export class Store {
         } catch { warnings.push(`${file} 无法读取，原文件已保留。`); }
       }
       return { items, total: files.length, next: offset + 25 < files.length ? offset + 25 : null, warnings };
+    });
+  }
+  /** Scans every record, newest first, for the keyword in its source or result; unreadable files are reported, not fatal. */
+  search(query: string, offset = 0, activeId?: string): Promise<HistoryPage> {
+    return this.serial(async () => {
+      if (typeof query !== 'string') throw new Error('搜索关键词无效。');
+      const needle = fold(query);
+      if (!needle) throw new Error('请输入搜索关键词。');
+      if (needle.length > MAX_QUERY) throw new Error(`搜索关键词最多 ${MAX_QUERY} 个字符。`);
+      if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('分页位置无效。');
+      let files: string[];
+      try { files = (await readdir(this.config.directory, { withFileTypes: true })).filter(e => e.isFile() && owned(e.name)).map(e => e.name).sort().reverse(); }
+      catch (error) { if (missing(error)) return { items: [], total: 0, next: null, warnings: [] }; throw error; }
+      const matches: Summary[] = [], warnings: string[] = [];
+      for (const file of files) {
+        try {
+          const r = await this.readRecord(file.slice(0, -5));
+          if (!fold(r.source).includes(needle) && !fold(r.result).includes(needle)) continue;
+          matches.push({
+            id: r.id, createdAt: r.createdAt, title: excerpt(r.source, needle) ?? line(r.source), preview: excerpt(r.result, needle) ?? line(r.result),
+            status: r.status === 'running' && r.id !== activeId ? 'interrupted' : r.status, modelName: r.modelName,
+          });
+        } catch { warnings.push(`${file} 无法读取，原文件已保留。`); }
+      }
+      return { items: matches.slice(offset, offset + 25), total: matches.length, next: offset + 25 < matches.length ? offset + 25 : null, warnings };
     });
   }
   /** Returns the deleted record, so the page can offer to put it back. */

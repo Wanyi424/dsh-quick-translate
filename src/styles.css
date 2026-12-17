@@ -144,6 +144,34 @@
 .dqt-history-more { display: flex; justify-content: center; height: 36px; padding-top: 8px; color: var(--dqt-fg-3); }
 .dqt-history-warning { margin: 8px 10px; font-size: 11px; line-height: 1.6; color: var(--dqt-warn); }
 
+/*
+ * History search: the field stays under the header while results scroll. Results replace the dated groups with a
+ * flat, newest-first list, so the keyword highlight and the match count read as one answer.
+ */
+.dqt-search { flex: none; padding: 0 10px 10px; }
+.dqt-search-field { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 5px 0 10px; border: 1px solid var(--dqt-line); border-radius: 9px; background: var(--dqt-bg); color: var(--dqt-fg-3); transition: border-color .15s, box-shadow .15s; }
+.dqt-search-field:hover { border-color: var(--dqt-line-2); }
+.dqt-search-field[data-focus] { border-color: var(--dqt-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dqt-accent) 16%, transparent); }
+.dqt-search-field > svg.lucide { width: 15px; height: 15px; }
+.dqt-search-field > svg.dqt-search-spin { width: 13px; height: 13px; }
+.dqt-search-field input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: none; background: transparent; color: var(--dqt-fg); font: 13px/1 var(--dqt-font); -webkit-appearance: none; appearance: none; }
+.dqt-root .dqt-search-field input:focus-visible { outline: none; }
+.dqt-search-field input::placeholder { color: var(--dqt-fg-3); opacity: 1; }
+.dqt-search-field input::-webkit-search-cancel-button, .dqt-search-field input::-webkit-search-decoration { -webkit-appearance: none; appearance: none; display: none; }
+.dqt-search-field kbd { flex: none; margin-right: 3px; border-color: var(--dqt-line); background: var(--dqt-bg-2); color: var(--dqt-fg-3); pointer-events: none; }
+.dqt-search-clear { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--dqt-fg-3); cursor: pointer; transition: background-color .12s, color .12s; }
+.dqt-search-clear:hover { background: var(--dqt-hover); color: var(--dqt-fg); }
+.dqt-search-clear svg.lucide { width: 13px; height: 13px; }
+.dqt-search-meta { margin: 0; padding: 2px 10px 8px; font-size: 11.5px; color: var(--dqt-fg-3); font-variant-numeric: tabular-nums; }
+.dqt-search-meta b { font-weight: 600; color: var(--dqt-fg-2); }
+.dqt-mark { padding: 0 2px; margin: 0 -2px; border-radius: 3px; background: color-mix(in srgb, var(--dqt-warn) 36%, transparent); color: inherit; }
+.dqt-search-state { display: grid; justify-items: center; gap: 4px; margin: 40px 14px; text-align: center; color: var(--dqt-fg-3); animation: dqt-fade .16s ease; }
+.dqt-search-state > svg.lucide { width: 20px; height: 20px; margin-bottom: 6px; }
+.dqt-search-state[data-tone='danger'] > svg.lucide { color: var(--dqt-danger); }
+.dqt-search-state p { margin: 0; font-size: 13px; color: var(--dqt-fg-2); }
+.dqt-search-state span { font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+.dqt-search-state .dqt-button { height: 30px; margin-top: 10px; font-size: 12.5px; }
+
 /* Main column */
 .dqt-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding-top: var(--dqt-frame-top); }
 .dqt-bar { flex: none; display: flex; align-items: center; gap: 6px; height: 52px; padding: 0 14px 0 20px; }

@@ -77,6 +77,51 @@ test('failed settings commit rolls back only copied history; originals and unrel
     assert.equal((await store.read(r.id)).source, r.source); assert.deepEqual(await readdir(target), ['keep.txt']);
   } finally { await f.cleanup(); }
 });
+test('search scans every record for source or result matches, case-insensitively, with excerpts', async () => {
+  const f = await fixture();
+  try {
+    assert.deepEqual(await f.store.search('anything'), { items: [], total: 0, next: null, warnings: [] }, 'missing directory is an empty result');
+    const plain = { ...record(1), source: 'Kubernetes 部署指南', result: 'Kubernetes deployment guide' };
+    const resultOnly = { ...record(2), source: 'Hello world', result: '你好，世界' };
+    const longSource = { ...record(3), source: `${'甲'.repeat(120)} needle ${'乙'.repeat(120)}`, result: '无关译文' };
+    const longResult = { ...record(4), source: '短原文', result: `${'a'.repeat(120)} needle ${'b'.repeat(120)}` };
+    for (const r of [plain, resultOnly, longSource, longResult]) await f.store.save(r);
+    // Case and repeated whitespace in the keyword are ignored.
+    const kubernetes = await f.store.search('  KUBERNETES ');
+    assert.equal(kubernetes.total, 1); assert.equal(kubernetes.items[0].id, plain.id); assert.equal(kubernetes.items[0].title, 'Kubernetes 部署指南');
+    assert.deepEqual((await f.store.search('世界')).items.map(item => item.id), [resultOnly.id]);
+    const found = await f.store.search('needle');
+    assert.equal(found.total, 2);
+    const sourceHit = found.items.find(item => item.id === longSource.id)!;
+    assert.ok(sourceHit.title.startsWith('…') && sourceHit.title.indexOf('needle') <= 8, `source excerpt keeps the match up front: ${sourceHit.title}`);
+    const resultHit = found.items.find(item => item.id === longResult.id)!;
+    assert.equal(resultHit.title, '短原文');
+    assert.ok(resultHit.preview.startsWith('…') && resultHit.preview.indexOf('needle') <= 8, `result excerpt keeps the match up front: ${resultHit.preview}`);
+    assert.equal((await f.store.search('not-there')).total, 0);
+    await assert.rejects(f.store.search('   '), /关键词/);
+    await assert.rejects(f.store.search('x'.repeat(101)), /最多/);
+    await assert.rejects(f.store.search(42 as unknown as string), /无效/);
+    await assert.rejects(f.store.search('needle', -1), /分页/);
+  } finally { await f.cleanup(); }
+});
+test('search pages through all matches and reports unreadable files without failing', async () => {
+  const f = await fixture();
+  try {
+    for (const r of Array.from({ length: 28 }, (_, i) => record(i))) await f.store.save(r);
+    const first = await f.store.search('hello'), second = await f.store.search('hello', 25);
+    assert.equal(first.items.length, 25); assert.equal(first.total, 28); assert.equal(first.next, 25);
+    assert.equal(second.items.length, 3); assert.equal(second.total, 28); assert.equal(second.next, null);
+    assert.equal(new Set([...first.items, ...second.items].map(item => item.id)).size, 28);
+    // A running record reads as interrupted unless it is the active run, as in the plain list.
+    const running = { ...record(100), status: 'running' as const };
+    await f.store.save(running);
+    assert.equal((await f.store.search('hello')).items.find(item => item.id === running.id)?.status, 'interrupted');
+    assert.equal((await f.store.search('hello', 0, running.id)).items.find(item => item.id === running.id)?.status, 'running');
+    await writeFile(join(f.store.settings.directory, `${record(200).id}.json`), '{oops');
+    const warned = await f.store.search('hello');
+    assert.equal(warned.total, 29); assert.equal(warned.warnings.length, 1);
+  } finally { await f.cleanup(); }
+});
 test('delete hands the record back; restore puts it back unchanged, never over a file or from a malformed record', async () => {
   const f = await fixture();
   try {

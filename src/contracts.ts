@@ -2,6 +2,7 @@ export const API_PATH = '/api/translate';
 export type DirectoryTarget = 'history' | 'prompts';
 export const MAX_SOURCE = 60_000;
 export const MAX_PROMPT = 16_000;
+export const MAX_QUERY = 100;
 export const MAX_OUTPUT = 240_000;
 export type Status = 'running' | 'completed' | 'stopped' | 'failed' | 'interrupted';
 export interface Model { provider: string; id: string; name: string; providerName: string }

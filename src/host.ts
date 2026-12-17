@@ -38,6 +38,7 @@ export function createHandler(runtime: Runtime) {
         case 'stop': data = await runtime.stop(body.id); break;
         case 'retry-save': data = await runtime.retrySave(); break;
         case 'history': data = await runtime.store.list(body.offset ?? 0, runtime.activeId); break;
+        case 'search': data = await runtime.store.search(body.query, body.offset ?? 0, runtime.activeId); break;
         case 'read': data = runtime.active?.id === body.id ? runtime.active : await runtime.store.read(body.id, runtime.activeId); break;
         case 'delete': data = await runtime.delete(body.id); break;
         case 'restore': await runtime.restore(body.record); data = null; break;
