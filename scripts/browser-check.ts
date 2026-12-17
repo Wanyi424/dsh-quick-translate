@@ -190,8 +190,13 @@ try {
   await source.fill('STOP：测试停止后保留已输出部分');
   await page.keyboard.press('Control+Enter');
   await page.locator('.dqt-text[data-live]').waitFor();
-  assert.equal(await page.getByRole('button', { name: /^删除记录：STOP/ }).isDisabled(), true);
-  assert.equal(await page.getByRole('button', { name: /^删除记录：清晰的表达/ }).isEnabled(), true);
+  // The running record cannot be deleted yet, and its menu says why; the others can.
+  await page.getByRole('button', { name: /^STOP.* 的更多操作$/ }).click();
+  assert.equal(await page.getByRole('menuitem', { name: '删除（翻译完成后可用）' }).isDisabled(), true);
+  await page.keyboard.press('Escape'); await page.getByRole('menu').waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: /^清晰的表达.* 的更多操作$/ }).click();
+  assert.equal(await page.getByRole('menuitem', { name: '删除', exact: true }).isEnabled(), true);
+  await page.keyboard.press('Escape'); await page.getByRole('menu').waitFor({ state: 'detached' });
   await page.getByRole('button', { name: '停止', exact: true }).click(); await page.getByRole('button', { name: '重新翻译', exact: true }).waitFor();
   // Find records by content, not position: list order follows creation timestamps, which a clock correction can reorder.
   assert.equal((await f.store.list()).items.find(item => item.title.startsWith('STOP'))?.status, 'stopped'); assert.ok((await page.locator('.dqt-text').innerText()).length > 0);
@@ -204,20 +209,34 @@ try {
   await page.locator('.dqt-bar[data-mode="history"]').waitFor();
   assert.equal(await source.getAttribute('readonly'), '');
   await shot('history-view');
-  await page.getByRole('button', { name: '更多操作' }).click(); await page.getByRole('menuitem', { name: '翻译详情' }).click();
+  await page.getByRole('button', { name: '更多操作', exact: true }).click(); await page.getByRole('menuitem', { name: '翻译详情' }).click();
   await page.locator('.dqt-disclosure summary').click();
   assert.equal(await page.locator('.dqt-prompt-snapshot').innerText(), customPrompt);
   await page.locator('dialog[open]').getByRole('button', { name: '关闭', exact: true }).last().click(); await noDialog();
   // The trigger toggles its own menu, and the menu sits flush with it (no first-frame scale offset).
-  const more = page.getByRole('button', { name: '更多操作' }); await more.click();
+  const more = page.getByRole('button', { name: '更多操作', exact: true }); await more.click();
   const [menuBox, moreBox] = [await page.getByRole('menu', { name: '记录操作' }).boundingBox(), await more.boundingBox()];
   assert.ok(Math.abs(menuBox!.x + menuBox!.width - moreBox!.x - moreBox!.width) < 1, 'menu right edge aligns with its trigger');
   await more.click(); await page.getByRole('menu').waitFor({ state: 'detached' });
   await source.focus(); await page.keyboard.press('Escape'); await page.locator('.dqt-bar[data-mode="history"]').waitFor({ state: 'detached' });
+  // The 「⋯」 takes the time's place on the title line, and its icon sits inside its own hit area.
+  await firstRecord.hover();
+  const dots = await firstRecord.locator('xpath=..').evaluate(row => {
+    const box = (selector: string) => row.querySelector(selector)!.getBoundingClientRect();
+    const button = box('.dqt-history-menu-button'), icon = box('.dqt-history-menu-button svg'), time = box('time');
+    return { offset: Math.abs(button.top + button.height / 2 - (time.top + time.height / 2)), inside: icon.top >= button.top && icon.bottom <= button.bottom };
+  });
+  assert.ok(dots.offset < 2 && dots.inside, `menu button on the time line, icon inside its hit area: ${JSON.stringify(dots)}`);
   await firstRecord.click({ button: 'right' });
   await page.getByRole('menu', { name: '历史记录操作' }).waitFor(); await shot('history-menu');
+  // Menu actions confirm themselves, as a delete does.
+  await page.getByRole('menuitem', { name: '复制译文' }).click();
+  await page.locator('.dqt-toast').filter({ hasText: '已复制「清晰的表达' }).waitFor();
+  await firstRecord.click({ button: 'right' });
   await page.getByRole('menuitem', { name: '用此原文重译' }).click();
+  await page.locator('.dqt-toast').filter({ hasText: '已填入原文，按 Ctrl + Enter 开始翻译' }).waitFor();
   await page.waitForFunction(() => (document.querySelector('textarea[aria-label="待翻译原文"]') as HTMLTextAreaElement).value.startsWith('清晰的表达'));
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '待翻译原文');
 
   // Data folder actions from settings, including a native-open failure.
   await openSettings();
@@ -250,10 +269,11 @@ try {
   await page.locator('.dqt-root[data-layout="narrow"]').waitFor(); await shot('narrow');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   await page.locator('.dqt-history-button').click();
-  await page.getByRole('button', { name: /^删除记录：清晰的表达/ }).click();
-  await page.getByRole('button', { name: '取消', exact: true }).click(); await noDialog();
+  // In the drawer the row menu opens from its 「⋯」, as in the docked list.
+  await page.getByRole('button', { name: /^清晰的表达.* 的更多操作$/ }).click();
+  await page.getByRole('menu', { name: '历史记录操作' }).waitFor(); await shot('narrow-history-menu');
+  await page.keyboard.press('Escape'); await page.getByRole('menu').waitFor({ state: 'detached' });
   assert.equal((await f.store.list()).total, 2);
-  await shot('narrow-history-delete');
   await page.getByRole('button', { name: '收起历史记录' }).click(); await page.locator('.dqt-rail').waitFor({ state: 'detached' });
   await dark(true); await shot('narrow-dark'); await dark(false);
   // Entering at a narrow width never renders the rail: the width is measured before the first paint, so no drawer slides away.
@@ -265,33 +285,49 @@ try {
   await page.setViewportSize({ width: 1584, height: 992 });
   await page.locator('.dqt-rail').waitFor();
 
-  // Delete and clear always ask first.
+  // Clearing everything asks first. Deleting one record is immediate, and its notice offers Undo.
   await openSettings(); await page.getByRole('button', { name: '清空全部…' }).click();
   await page.getByRole('button', { name: '取消', exact: true }).click(); assert.equal((await f.store.list()).total, 2);
   await closeDialog();
-  await page.locator('.dqt-history-item').first().click({ button: 'right' });
-  await page.getByRole('menuitem', { name: '删除' }).click(); await shot('delete-confirm');
-  await page.getByRole('button', { name: '取消', exact: true }).click(); await noDialog();
   const beforeDelete = await f.store.list();
   const removed = beforeDelete.items.find(item => item.title.startsWith('清晰的表达'))!;
   const retained = beforeDelete.items.find(item => item.id !== removed.id)!;
-  const retainedRecord = await f.store.read(retained.id);
+  const [removedRecord, retainedRecord] = [await f.store.read(removed.id), await f.store.read(retained.id)];
   const draftBeforeDelete = await source.inputValue();
-  await page.getByRole('button', { name: /^删除记录：清晰的表达/ }).click();
-  assert.equal(await page.locator('.dqt-bar[data-mode="history"]').count(), 0, 'delete does not select the record');
-  await page.getByRole('button', { name: '确认删除', exact: true }).click(); await noDialog();
+  const removedRow = page.locator('.dqt-history-item').filter({ hasText: '清晰的表达' });
+  const focusedId = () => page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.id);
+  await page.getByRole('button', { name: /^清晰的表达.* 的更多操作$/ }).click();
+  await page.getByRole('menuitem', { name: '删除', exact: true }).click();
+  await page.locator('.dqt-toast').filter({ hasText: '已删除「清晰的表达' }).waitFor(); await shot('delete-undo');
   assert.equal((await f.store.list()).total, 1);
-  assert.deepEqual(await f.store.read(retained.id), retainedRecord, 'another record is unchanged');
-  assert.deepEqual((await f.store.list()).items.map(item => item.id), [retained.id]);
-  await page.getByRole('button', { name: /^删除记录：清晰的表达/ }).waitFor({ state: 'detached' });
+  assert.equal(await page.locator('.dqt-bar[data-mode="history"]').count(), 0, 'delete does not select the record');
+  await removedRow.waitFor({ state: 'detached' });
   assert.equal(await page.locator('.dqt-rail-head .dqt-count').innerText(), '1');
+  assert.equal(await focusedId(), retained.id, 'focus moves on to the neighbouring record');
+  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await page.locator('.dqt-toast').filter({ hasText: '已恢复这条记录' }).waitFor();
+  assert.deepEqual(await f.store.read(removed.id), removedRecord, 'undo restores the record unchanged');
+  await removedRow.waitFor();
+  // From the keyboard: Delete removes the focused record, and Ctrl+Z outside text fields brings it back.
+  await removedRow.focus(); await page.keyboard.press('Delete');
+  await page.locator('.dqt-toast').filter({ hasText: '已删除「清晰的表达' }).waitFor();
+  assert.equal((await f.store.list()).total, 1);
+  await page.keyboard.press('Control+z');
+  await page.locator('.dqt-toast').filter({ hasText: '已恢复这条记录' }).waitFor();
+  assert.equal((await f.store.list()).total, 2);
+  // Once its notice is closed, a delete can no longer be undone; the other record and the draft are untouched.
+  await removedRow.focus(); await page.keyboard.press('Delete');
+  await page.locator('.dqt-toast').getByRole('button', { name: '关闭提示' }).click(); await page.locator('.dqt-toast').waitFor({ state: 'detached' });
+  await page.locator('.dqt-history-item').first().focus(); await page.keyboard.press('Control+z'); await pause(300);
+  assert.deepEqual((await f.store.list()).items.map(item => item.id), [retained.id]);
+  assert.deepEqual(await f.store.read(retained.id), retainedRecord, 'another record is unchanged');
   assert.equal(await source.inputValue(), draftBeforeDelete);
   await openSettings(); await page.getByRole('button', { name: '清空全部…' }).click();
   await page.getByRole('button', { name: '确认清空', exact: true }).click(); await noDialog();
   assert.equal((await f.store.list()).total, 0);
   await page.locator('.dqt-history-empty').waitFor();
 
-  const report = { entryBytes: (await stat('lib/client.js')).size, pageBytes: (await stat('lib/client.page.js')).size, errors, externalRequests: external, longTasks: await page.evaluate(() => (window as unknown as { longTasks: number[] }).longTasks), streaming: 'partial result visible before completion', usage: 'shown under the result and in run details', motion: 'rail column and drawer, menus and the settings sheet animate out before unmounting', historyEntry: 'labeled and counted when the list is hidden; result links to it', background: 'no page requests while hidden; returned to same request', modelRequests: modelCalls.length, promptSnapshot: 'exact', promptSource: 'default/custom switch keeps custom.md', staleResult: 'marked after source edit', historyPreview: 'translation first line shown', migration: 'old empty directory removed, new path persisted', stop: 'partial output saved', explorer: 'correct directory, OS launch mocked', historyDeleteAndClear: 'passed', responsiveOverflow: false };
+  const report = { entryBytes: (await stat('lib/client.js')).size, pageBytes: (await stat('lib/client.page.js')).size, errors, externalRequests: external, longTasks: await page.evaluate(() => (window as unknown as { longTasks: number[] }).longTasks), streaming: 'partial result visible before completion', usage: 'shown under the result and in run details', motion: 'rail column and drawer, menus and the settings sheet animate out before unmounting', historyEntry: 'labeled and counted when the list is hidden; result links to it', background: 'no page requests while hidden; returned to same request', modelRequests: modelCalls.length, promptSnapshot: 'exact', promptSource: 'default/custom switch keeps custom.md', staleResult: 'marked after source edit', historyPreview: 'translation first line shown', migration: 'old empty directory removed, new path persisted', stop: 'partial output saved', explorer: 'correct directory, OS launch mocked', historyDelete: 'row menu and Delete key, undo by button and Ctrl+Z, focus moves on; clear asks first', responsiveOverflow: false };
   assert.deepEqual(errors, []); assert.deepEqual(external, []);
   await writeFile('artifacts/verification.json', JSON.stringify(report, null, 2)); console.log(JSON.stringify(report, null, 2));
 } catch (error) {

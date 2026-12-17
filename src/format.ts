@@ -28,6 +28,11 @@ export function span(ms: number) {
 export const elapsed = (record: Translation) => Date.parse(record.updatedAt) - Date.parse(record.createdAt);
 export const duration = (record: Translation) => { const ms = elapsed(record); return ms > 0 ? span(ms) : ''; };
 export const count = (n: number) => n.toLocaleString();
+/** A record named in one short line, for notices. */
+export function clip(text: string, max = 16) {
+  const one = text.replace(/\s+/g, ' ').trim();
+  return !one ? '（空白原文）' : one.length > max ? `${one.slice(0, max)}…` : one;
+}
 /** Everything the model read, cached or not. */
 export const inputOf = (u: Usage) => u.inputTokens + (u.cacheReadTokens ?? 0) + (u.cacheWriteTokens ?? 0);
 export const totalOf = (u: Usage) => u.totalTokens ?? inputOf(u) + u.outputTokens;

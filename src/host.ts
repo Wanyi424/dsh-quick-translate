@@ -39,7 +39,8 @@ export function createHandler(runtime: Runtime) {
         case 'retry-save': data = await runtime.retrySave(); break;
         case 'history': data = await runtime.store.list(body.offset ?? 0, runtime.activeId); break;
         case 'read': data = runtime.active?.id === body.id ? runtime.active : await runtime.store.read(body.id, runtime.activeId); break;
-        case 'delete': await runtime.delete(body.id); data = null; break;
+        case 'delete': data = await runtime.delete(body.id); break;
+        case 'restore': await runtime.restore(body.record); data = null; break;
         case 'clear': if (body.confirm !== true) throw new Error('请确认清空历史记录。'); data = await runtime.clear(); break;
         case 'migrate': data = await runtime.migrate(body.directory); break;
         default: throw new Error('不支持的翻译操作。');

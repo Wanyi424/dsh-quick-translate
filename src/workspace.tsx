@@ -51,7 +51,7 @@ export const SourcePane = memo(function SourcePane({ c, text, viewing, running, 
       {viewing ? <>
         <span className="dqt-foot-note">{viewing.source.length.toLocaleString()} 字符</span>
         <button type="button" className="dqt-button dqt-button-secondary" disabled={running || busy} title={running ? '请等待当前翻译完成' : '把这段原文放回工作区，修改后重新翻译'}
-          onClick={() => c.newTranslation(viewing.source)}><PenLine />用此原文重译</button>
+          onClick={() => { c.refill(viewing.source); area.current?.focus(); }}><PenLine />用此原文重译</button>
       </> : <>
         <ModelPicker c={c} models={models} provider={provider} model={model} warnings={modelWarnings} refreshing={refreshingModels} disabled={running || busy} />
         <span className="dqt-foot-note" data-tone={near ? 'warn' : undefined}>{text.length ? `${text.length.toLocaleString()}${near ? ` / ${MAX_SOURCE.toLocaleString()}` : ''} 字符` : ''}</span>

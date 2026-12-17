@@ -121,3 +121,17 @@ test('API validates models/input, confirms clear, resolves only managed director
     assert.equal((await req({ action: 'clear', confirm: true })).status, 200); assert.equal((await f.store.list()).total, 0);
   } finally { await runtime.dispose(); await f.cleanup(); }
 });
+test('API delete returns the record for Undo, and restore writes it back once', async () => {
+  const f = await fixture(); const runtime = new Runtime(f.store, fake(async function* () { yield { type: 'text-delta', text: '你好' }; yield { type: 'finish', reason: { kind: 'stop' } }; }));
+  const handle = createHandler(runtime);
+  const req = async (body: unknown) => (await handle(new Request('http://localhost/api/translate', { method: 'POST', body: JSON.stringify(body) }))).json();
+  try {
+    await configured(f.store); const r = await runtime.start('Hello'); await until(() => !runtime.running);
+    const { data: deleted } = await req({ action: 'delete', id: r.id });
+    assert.equal(deleted.id, r.id); assert.equal(deleted.result, '你好');
+    assert.equal((await f.store.list()).total, 0); assert.equal(runtime.active, null);
+    assert.deepEqual(await req({ action: 'restore', record: deleted }), { data: null });
+    assert.deepEqual(await f.store.read(r.id), deleted);
+    assert.match((await req({ action: 'restore', record: deleted })).error.message, /已经存在/);
+  } finally { await runtime.dispose(); await f.cleanup(); }
+});

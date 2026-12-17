@@ -138,7 +138,8 @@ export class Runtime {
     });
   }
   migrate(directory: string) { return this.exclusive(async () => { this.requireIdle(); if (this.job?.record.saveError) throw new Error('请先重试保存当前译文。'); return this.store.migrate(directory); }); }
-  delete(id: string) { return this.exclusive(async () => { if (id === this.activeId) this.requireIdle(); await this.store.delete(id); if (this.job?.record.id === id) this.job = null; }); }
+  delete(id: string) { return this.exclusive(async () => { if (id === this.activeId) this.requireIdle(); const record = await this.store.delete(id); if (this.job?.record.id === id) this.job = null; return record; }); }
+  restore(record: Translation) { return this.exclusive(() => this.store.restore(record)); }
   clear() { return this.exclusive(async () => { this.requireIdle(); const count = await this.store.clear(); this.job = null; return count; }); }
   events(id: string, signal: AbortSignal): Response {
     const job = this.job;

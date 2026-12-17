@@ -112,11 +112,17 @@
 .dqt-count { padding: 0 7px; border-radius: 999px; background: var(--dqt-hover); font-size: 11px; line-height: 18px; color: var(--dqt-fg-3); font-variant-numeric: tabular-nums; }
 .dqt-history { flex: 1; min-height: 0; overflow: auto; padding: 0 8px 16px; }
 .dqt-history h3 { position: sticky; top: 0; z-index: 1; margin: 0; padding: 12px 10px 6px; background: var(--dqt-bg-2); font-size: 11px; font-weight: 600; color: var(--dqt-fg-3); }
-.dqt-history-row { display: grid; grid-template-columns: minmax(0, 1fr) 32px; align-items: center; margin-bottom: 2px; padding-right: 4px; border-radius: 9px; transition: background-color .12s; }
+/*
+ * A row is the record itself. Its menu, the same as a right click, appears in place of the time on hover or keyboard focus,
+ * so titles keep the full width and nothing shifts.
+ */
+.dqt-history-row { position: relative; margin-bottom: 2px; border-radius: 9px; transition: background-color .12s; }
 .dqt-history-row:hover { background: var(--dqt-hover); }
 .dqt-history-row:has([aria-current]) { background: var(--dqt-active); }
-.dqt-history-delete { border-radius: 5px; }
-.dqt-history-delete:hover:not(:disabled) { color: var(--dqt-danger); }
+.dqt-history-menu-button { position: absolute; top: 5px; right: 8px; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--dqt-fg-2); cursor: pointer; opacity: 0; transition: opacity .12s, background-color .12s, color .12s; }
+.dqt-history-menu-button:hover, .dqt-history-menu-button[aria-expanded='true'] { background: color-mix(in srgb, var(--dqt-fg) 8%, transparent); color: var(--dqt-fg); }
+.dqt-history-row:is(:hover, :focus-within, [data-menu]) .dqt-history-menu-button { opacity: 1; }
+.dqt-history-row:is(:hover, :focus-within, [data-menu]) .dqt-history-item time { visibility: hidden; }
 .dqt-history-item {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; width: 100%; min-width: 0; padding: 8px 10px;
   border: 0; border-radius: 9px; background: transparent; text-align: left; cursor: pointer; transition: background-color .12s;
@@ -134,6 +140,7 @@
 .dqt-history-empty svg.lucide { width: 20px; height: 20px; margin-bottom: 6px; }
 .dqt-history-empty p { margin: 0; font-size: 13px; color: var(--dqt-fg-2); }
 .dqt-history-empty span { font-size: 12px; line-height: 1.7; }
+/* The infinite-scroll sentinel at the end of the list. */
 .dqt-history-more { display: flex; justify-content: center; height: 36px; padding-top: 8px; color: var(--dqt-fg-3); }
 .dqt-history-warning { margin: 8px 10px; font-size: 11px; line-height: 1.6; color: var(--dqt-warn); }
 
@@ -346,6 +353,7 @@
 .dqt-toast > span { overflow-wrap: anywhere; }
 .dqt-toast button { display: inline-flex; padding: 5px; border: 0; border-radius: 7px; background: transparent; color: inherit; opacity: .7; cursor: pointer; }
 .dqt-toast button:hover { opacity: 1; background: color-mix(in srgb, var(--dqt-on-primary) 14%, transparent); }
+.dqt-toast .dqt-toast-action { padding: 4px 10px; font-weight: 600; color: color-mix(in srgb, var(--dqt-accent) 45%, var(--dqt-on-primary)); opacity: 1; }
 .dqt-copy-buffer { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 
 /* Narrow plugin widths: history becomes a drawer; below 720 px the panes stack. */

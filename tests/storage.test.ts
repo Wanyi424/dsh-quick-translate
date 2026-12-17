@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fixture, record } from './helpers';
 import { Store } from '../src/storage';
 import { DEFAULT_PROMPT } from '../src/prompts';
+import type { Translation } from '../src/contracts';
 
 test('startup is lazy; preferences and UTF-8 records persist; interrupted records remain inspectable', async () => {
   const f = await fixture();
@@ -74,5 +75,20 @@ test('failed settings commit rolls back only copied history; originals and unrel
     const target = join(f.root, 'target'); await mkdir(target); await writeFile(join(target, 'keep.txt'), 'keep');
     await assert.rejects(store.migrate(target));
     assert.equal((await store.read(r.id)).source, r.source); assert.deepEqual(await readdir(target), ['keep.txt']);
+  } finally { await f.cleanup(); }
+});
+test('delete hands the record back; restore puts it back unchanged, never over a file or from a malformed record', async () => {
+  const f = await fixture();
+  try {
+    const r = record(); await f.store.save(r);
+    const deleted = await f.store.delete(r.id);
+    assert.deepEqual(deleted, r); assert.equal((await f.store.list()).total, 0);
+    await assert.rejects(access(join(f.store.settings.directory, `${r.id}.json`)), 'the file itself is gone');
+    await f.store.restore(deleted);
+    assert.deepEqual(await f.store.read(r.id), r);
+    await assert.rejects(f.store.restore(deleted), /已经存在/);
+    await assert.rejects(f.store.restore({ ...record(), id: '../settings/settings' }), /编号/);
+    await assert.rejects(f.store.restore({ ...record(), status: 'deleted' } as unknown as Translation), /格式/);
+    assert.equal((await f.store.list()).total, 1);
   } finally { await f.cleanup(); }
 });

@@ -118,11 +118,17 @@ export function Segmented<T extends string>({ value, options, onChange, label, d
   </div>;
 }
 
-/** One transient confirmation at a time; errors that need action stay in the page banner instead. */
-export function Toast({ message, onDismiss }: { message: string; onDismiss(): void }) {
-  useEffect(() => { if (!message) return; const timer = setTimeout(onDismiss, 3600); return () => clearTimeout(timer); }, [message, onDismiss]);
+/**
+ * One transient confirmation at a time; errors that need action stay in the page banner instead. A toast with an action
+ * (Undo) stays until its owner withdraws the message, which times the offer itself.
+ */
+export function Toast({ message, action, onDismiss }: { message: string; action?: { label: string; onSelect(): void }; onDismiss(): void }) {
+  const lasting = !!action;
+  useEffect(() => { if (!message || lasting) return; const timer = setTimeout(onDismiss, 3600); return () => clearTimeout(timer); }, [message, onDismiss, lasting]);
   return <div className="dqt-toast-region" role="status" aria-live="polite">
-    {message && <div className="dqt-toast" key={message}><CircleCheck /><span>{message}</span><button type="button" aria-label="关闭提示" onClick={onDismiss}><X /></button></div>}
+    {message && <div className="dqt-toast" key={message}><CircleCheck /><span>{message}</span>
+      {action && <button type="button" className="dqt-toast-action" onClick={action.onSelect}>{action.label}</button>}
+      <button type="button" aria-label="关闭提示" onClick={onDismiss}><X /></button></div>}
   </div>;
 }
 

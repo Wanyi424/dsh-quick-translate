@@ -1,12 +1,17 @@
 import { openDirectory, readEvents, request } from './api';
 import { type Bootstrap, type HistoryPage, type Migration, type Model, type PromptMode, type Settings, type SettingsUpdate, type Translation } from './contracts';
+import { clip } from './format';
+/** How long a deleted record can be brought back. After that nothing of it remains, on disk or in memory. */
+export const UNDO_MS = 6000;
+/** The record just deleted, kept while its notice offers Undo, with what the page showed of it then. */
+export interface Undo { notice: string; record: Translation; selected?: Translation; current?: Translation; draft?: string }
 export interface ViewState {
   loaded: boolean; busy: boolean; draft: string; current: Translation | null; selected: Translation | null;
   settings: Settings | null; defaultPrompt: string; models: Model[]; modelWarnings: string[]; refreshingModels: boolean;
-  history: HistoryPage; loadingMore: boolean; error: string; notice: string; connected: boolean;
+  history: HistoryPage; loadingMore: boolean; error: string; notice: string; undo: Undo | null; connected: boolean;
 }
 export class Controller {
-  private state: ViewState = { loaded: false, busy: false, draft: '', current: null, selected: null, settings: null, defaultPrompt: '', models: [], modelWarnings: [], refreshingModels: false, history: { items: [], total: 0, next: null, warnings: [] }, loadingMore: false, error: '', notice: '', connected: false };
+  private state: ViewState = { loaded: false, busy: false, draft: '', current: null, selected: null, settings: null, defaultPrompt: '', models: [], modelWarnings: [], refreshingModels: false, history: { items: [], total: 0, next: null, warnings: [] }, loadingMore: false, error: '', notice: '', undo: null, connected: false };
   private listeners = new Set<() => void>();
   private stream?: AbortController;
   private attached = false;
@@ -14,13 +19,23 @@ export class Controller {
   // Reads never take the busy lock; sequence numbers make the latest request win instead.
   private historySeq = 0;
   private viewSeq = 0;
+  // The Undo window is timed here, not by the notice on screen: leaving the page must not keep a deleted record alive.
+  private undoTimer?: ReturnType<typeof setTimeout>;
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
   snapshot = () => this.state;
   private patch(patch: Partial<ViewState>) { this.state = { ...this.state, ...patch }; for (const listener of this.listeners) listener(); }
   get running() { return this.state.current?.status === 'running'; }
   setDraft(draft: string) { this.patch({ draft }); }
   dismissError = () => { if (this.state.error) this.patch({ error: '' }); };
-  dismissNotice = () => { if (this.state.notice) this.patch({ notice: '' }); };
+  dismissNotice = () => { clearTimeout(this.undoTimer); if (this.state.notice || this.state.undo) this.patch({ notice: '', undo: null }); };
+  /** A plain confirmation. It ends any Undo offer, and with it the kept copy of the deleted record. */
+  notify(notice: string) { this.forget(); this.patch({ notice }); }
+  /** Closes the Undo window: drops the deleted record, and its notice if that is still showing. */
+  private forget() {
+    clearTimeout(this.undoTimer);
+    const { undo, notice } = this.state;
+    if (undo) this.patch({ undo: null, ...(notice === undo.notice ? { notice: '' } : {}) });
+  }
   report = (error: unknown) => { this.patch({ error: error instanceof Error ? error.message : String(error) }); };
   /** Serializes mutations. Dialogs pass quiet so the error is shown in place rather than in the page banner. */
   async perform<T>(fn: () => Promise<T>, quiet = false): Promise<T | undefined> {
@@ -89,11 +104,35 @@ export class Controller {
   }
   showCurrent() { this.viewSeq++; if (this.state.selected) this.patch({ selected: null }); }
   newTranslation(source = '') { this.viewSeq++; this.patch({ draft: source, selected: null, ...(!this.running ? { current: null } : {}) }); }
+  /** Puts a record's source back into the workspace, ready to translate again, and says so. */
+  refill(source: string) { this.newTranslation(source); this.notify('已填入原文，按 Ctrl + Enter 开始翻译'); }
+  /** Deletes at once. The host hands the record back, and it stays here while the notice offers to undo. */
   async remove(id: string) {
-    await request({ action: 'delete', id });
-    this.patch({ ...(this.state.selected?.id === id ? { selected: null } : {}), ...(this.state.current?.id === id ? { current: null, draft: '' } : {}), notice: '已删除这条记录' }); await this.history();
+    const { selected, current, draft } = this.state;
+    const record = await request<Translation>({ action: 'delete', id }), notice = `已删除「${clip(record.source)}」`;
+    const shown = selected?.id === id, working = current?.id === id;
+    this.patch({
+      ...(shown ? { selected: null } : {}), ...(working ? { current: null, draft: '' } : {}),
+      notice, undo: { notice, record, ...(shown ? { selected } : {}), ...(working ? { current, draft } : {}) },
+    });
+    clearTimeout(this.undoTimer); this.undoTimer = setTimeout(() => this.forget(), UNDO_MS);
+    await this.history();
   }
-  async clear() { await request({ action: 'clear', confirm: true }); this.patch({ selected: null, current: null, draft: '', notice: '历史记录已清空' }); await this.history(); }
+  /** Writes the record back and shows it again where it was, unless something else has taken its place meanwhile. */
+  async undoRemove() {
+    const { undo, notice, selected, current } = this.state;
+    if (!undo || undo.notice !== notice) return;
+    await request({ action: 'restore', record: undo.record });
+    clearTimeout(this.undoTimer);
+    if (undo.selected && !selected) this.viewSeq++;
+    this.patch({
+      ...(undo.selected && !selected ? { selected: undo.selected } : {}),
+      ...(undo.current && !current ? { current: undo.current, draft: undo.draft } : {}),
+      undo: null, notice: '已恢复这条记录',
+    });
+    await this.history();
+  }
+  async clear() { await request({ action: 'clear', confirm: true }); clearTimeout(this.undoTimer); this.patch({ selected: null, current: null, draft: '', notice: '历史记录已清空', undo: null }); await this.history(); }
   async migrate(directory: string) {
     const result = await request<Migration>({ action: 'migrate', directory });
     this.patch({ settings: { ...this.state.settings!, directory: result.directory }, notice: `已迁移 ${result.moved} 条记录。${result.oldDirectoryRemoved ? '旧目录已删除。' : ''}${result.warnings.join(' ')}` }); await this.history(); return result;

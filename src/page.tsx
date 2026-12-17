@@ -2,7 +2,7 @@ import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, 
 import { ArrowLeft, CircleAlert, Copy, Gauge, History, LoaderCircle, MoreHorizontal, PanelLeftClose, PenLine, Settings2, Trash2, X } from 'lucide-react';
 import type { Controller } from './controller';
 import type { HistoryPage, Status, Summary, Translation } from './contracts';
-import { STATUS, count, fullTime, groupOf, startOfDay, timeOf } from './format';
+import { STATUS, clip, count, fullTime, groupOf, startOfDay, timeOf } from './format';
 import { LayerContext, Menu, Toast, anchorAt, anchorFrom, copyText, usePresence, type MenuAnchor, type MenuEntry } from './ui';
 import { ResultPane, SourcePane } from './workspace';
 import { ConfirmDialog, MigrateDialog, SettingsSheet } from './settings';
@@ -10,7 +10,7 @@ import { DetailsDialog } from './details';
 import css from './styles.css';
 
 type Layout = 'wide' | 'medium' | 'narrow';
-type Modal = { kind: 'migrate' } | { kind: 'clear' } | { kind: 'delete'; id: string } | { kind: 'details'; record: Translation } | null;
+type Modal = { kind: 'migrate' } | { kind: 'clear' } | { kind: 'details'; record: Translation } | null;
 const RAIL_KEY = 'dsh-translate:history-rail';
 function readRail() {
   try {
@@ -36,9 +36,11 @@ function useLayout(element: HTMLElement | null): Layout | null {
   return layout;
 }
 
-const HistoryRail = memo(function HistoryRail({ c, history, loaded, loadingMore, viewingId, currentId, currentStatus, running, busy, overlay, leaving, onExited, onPick, onCollapse, onDelete, onDetails }: {
+const HistoryRail = memo(function HistoryRail({ c, history, loaded, loadingMore, viewingId, currentId, currentStatus, running, busy, overlay, leaving, onExited, onPick, onCollapse, onDelete, onRefill, onDetails }: {
   c: Controller; history: HistoryPage; loaded: boolean; loadingMore: boolean; viewingId?: string; currentId?: string; currentStatus?: Status;
-  running: boolean; busy: boolean; overlay: boolean; leaving: boolean; onExited(): void; onPick(id: string): void; onCollapse(): void; onDelete(id: string): void; onDetails(record: Translation): void;
+  running: boolean; busy: boolean; overlay: boolean; leaving: boolean; onExited(): void; onPick(id: string): void; onCollapse(): void;
+  /** Resolves true once the record is deleted. */
+  onDelete(id: string): Promise<boolean>; onRefill(source: string): void; onDetails(record: Translation): void;
 }) {
   const list = useRef<HTMLDivElement>(null), sentinel = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<{ anchor: MenuAnchor; item: Summary } | null>(null), shownMenu = usePresence(menu);
@@ -57,12 +59,19 @@ const HistoryRail = memo(function HistoryRail({ c, history, loaded, loadingMore,
     const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) void c.loadMore(); }, { root: list.current, rootMargin: '160px' });
     observer.observe(target); return () => observer.disconnect();
   }, [c, history.next, history.items.length]);
+  const live = (item: Summary) => running && item.id === currentId;
+  // Deleting hands the focus on to the neighbouring record, so a keyboard user keeps their place in the list.
+  const remove = (item: Summary) => {
+    const rows = [...list.current!.querySelectorAll<HTMLElement>('.dqt-history-item')], at = rows.findIndex(row => row.dataset.id === item.id);
+    const next = rows[at + 1] ?? rows[at - 1];
+    void onDelete(item.id).then(done => { if (done && next?.isConnected) next.focus(); });
+  };
   const entries = (item: Summary): MenuEntry[] => [
-    { label: '复制译文', icon: <Copy />, disabled: !item.preview, onSelect: () => void c.read(item.id).then(record => copyText(record.result)).catch(c.report) },
-    { label: '用此原文重译', icon: <PenLine />, disabled: running || busy, onSelect: () => void c.read(item.id).then(record => c.newTranslation(record.source)).catch(c.report) },
+    { label: '复制译文', icon: <Copy />, disabled: !item.preview, onSelect: () => void c.read(item.id).then(record => copyText(record.result)).then(() => c.notify(`已复制「${clip(item.title)}」的译文`)).catch(c.report) },
+    { label: '用此原文重译', icon: <PenLine />, disabled: running || busy, onSelect: () => void c.read(item.id).then(record => onRefill(record.source)).catch(c.report) },
     { label: '翻译详情', icon: <Gauge />, onSelect: () => void c.read(item.id).then(onDetails).catch(c.report) },
     'separator',
-    { label: '删除', icon: <Trash2 />, danger: true, disabled: busy || (running && item.id === currentId), onSelect: () => onDelete(item.id) },
+    { label: live(item) ? '删除（翻译完成后可用）' : '删除', icon: <Trash2 />, danger: true, disabled: busy || live(item), onSelect: () => remove(item) },
   ];
   return <aside className="dqt-rail" data-overlay={overlay || undefined} data-leaving={leaving || undefined} inert={leaving} aria-label="翻译历史"
     onAnimationEnd={event => { if (leaving && event.target === event.currentTarget) onExited(); }}>
@@ -73,16 +82,18 @@ const HistoryRail = memo(function HistoryRail({ c, history, loaded, loadingMore,
         {items.map(item => {
           const status = item.id === currentId && currentStatus ? currentStatus : item.status;
           const preview = status === 'completed' ? item.preview : status === 'running' ? '翻译中…' : `${STATUS[status]}${item.preview ? ` · ${item.preview}` : ''}`;
-          return <div key={item.id} className="dqt-history-row">
-            <button type="button" className="dqt-history-item" data-status={status} aria-current={item.id === viewingId ? 'true' : undefined}
-              onClick={() => onPick(item.id)} onContextMenu={event => { event.preventDefault(); setMenu({ anchor: anchorAt(event), item }); }}>
-              <span className="dqt-history-title">{item.title || '（空白原文）'}</span>
+          const title = item.title || '（空白原文）', open = menu?.item.id === item.id;
+          return <div key={item.id} className="dqt-history-row" data-menu={open || undefined}>
+            <button type="button" className="dqt-history-item" data-id={item.id} data-status={status} aria-current={item.id === viewingId ? 'true' : undefined}
+              onClick={() => onPick(item.id)} onContextMenu={event => { event.preventDefault(); setMenu({ anchor: anchorAt(event), item }); }}
+              onKeyDown={event => { if (event.key === 'Delete' && !busy && !live(item)) { event.preventDefault(); remove(item); } }}>
+              <span className="dqt-history-title">{title}</span>
               <time dateTime={item.createdAt}>{timeOf(item.createdAt, today)}</time>
               <span className="dqt-history-preview">{status !== 'completed' && <i className="dqt-dot" />}<span>{preview}</span></span>
             </button>
-            <button type="button" className="dqt-icon-button dqt-history-delete" aria-label={`删除记录：${item.title || '（空白原文）'}`}
-              title={running && item.id === currentId ? '翻译完成或停止后可删除' : '删除这条记录'}
-              disabled={busy || (running && item.id === currentId)} onClick={() => onDelete(item.id)}><Trash2 /></button>
+            {/* In place of the time on hover or focus: the same menu as a right click. */}
+            <button type="button" className="dqt-history-menu-button" aria-label={`${title} 的更多操作`} title="更多操作" aria-haspopup="menu" aria-expanded={open}
+              onClick={event => { const trigger = event.currentTarget; setMenu(shown => shown?.anchor.trigger === trigger ? null : { anchor: anchorFrom(trigger), item }); }}><MoreHorizontal /></button>
           </div>;
         })}
       </section>)}
@@ -111,7 +122,7 @@ function HistoryButton({ total, onClick }: { total: number; onClick(): void }) {
 
 const TopBar = memo(function TopBar({ c, viewing, current, railShown, total, running, busy, loaded, onToggleRail, onSettings, onDelete, onDetails }: {
   c: Controller; viewing: Translation | null; current: Translation | null; railShown: boolean; total: number; running: boolean; busy: boolean; loaded: boolean;
-  onToggleRail(): void; onSettings(): void; onDelete(id: string): void; onDetails(record: Translation): void;
+  onToggleRail(): void; onSettings(): void; onDelete(id: string): Promise<boolean>; onDetails(record: Translation): void;
 }) {
   const [menu, setMenu] = useState<MenuAnchor | null>(null), shownMenu = usePresence(menu);
   const closeMenu = useCallback(() => setMenu(null), []);
@@ -119,7 +130,7 @@ const TopBar = memo(function TopBar({ c, viewing, current, railShown, total, run
   const entries: MenuEntry[] = record ? [
     { label: '翻译详情', icon: <Gauge />, onSelect: () => onDetails(record) },
     'separator',
-    { label: '删除这条记录', icon: <Trash2 />, danger: true, disabled: busy || (running && record.id === current?.id), onSelect: () => onDelete(record.id) },
+    { label: running && record.id === current?.id ? '删除（翻译完成后可用）' : '删除这条记录', icon: <Trash2 />, danger: true, disabled: busy || (running && record.id === current?.id), onSelect: () => void onDelete(record.id) },
   ] : [];
   return <header className="dqt-bar" data-mode={viewing ? 'history' : undefined}>
     {!railShown && <HistoryButton total={total} onClick={onToggleRail} />}
@@ -152,7 +163,14 @@ export function Page({ controller: c }: { controller: Controller }) {
   }, [wide]);
   const showHistory = useCallback(() => { if (wide) { saveRail(true); setRailPref(true); } else setRailOverlay(true); }, [wide]);
   const pick = useCallback((id: string) => { void c.open(id).catch(c.report); setRailOverlay(false); }, [c]);
-  const askDelete = useCallback((id: string) => setModal({ kind: 'delete', id }), []);
+  // Deleting one record is immediate; its notice offers Undo. Clearing everything still asks first.
+  const remove = useCallback((id: string) => c.perform(async () => { await c.remove(id); return true; }).then(Boolean, () => false), [c]);
+  const undo = useCallback(() => { void c.perform(() => c.undoRemove()).catch(() => {}); }, [c]);
+  // Refilling from the list: the drawer steps aside and the caret waits at the end of the source, so Ctrl+Enter comes next.
+  const refill = useCallback((source: string) => {
+    c.refill(source); setRailOverlay(false);
+    requestAnimationFrame(() => { const area = root?.querySelector<HTMLTextAreaElement>('.dqt-source textarea'); area?.focus(); area?.setSelectionRange(area.value.length, area.value.length); });
+  }, [c, root]);
   const showDetails = useCallback((record: Translation) => setModal({ kind: 'details', record }), []);
   const openSettings = useCallback(() => setSheet(true), []);
   const closeModal = () => setModal(null);
@@ -160,19 +178,24 @@ export function Page({ controller: c }: { controller: Controller }) {
   const ready = !!s.settings?.model && s.models.some(m => m.provider === s.settings!.provider && m.id === s.settings!.model);
   const modified = !viewing && !!s.current && s.draft !== s.current.source;
   const canStart = !busy && !running && !viewing && !!s.draft.trim() && ready && !s.current?.saveError;
+  const undoable = !!s.undo && s.undo.notice === s.notice;
   // Docked, the rail's column animates its width (transitionend on the root); as a drawer, the rail animates itself.
   return <div ref={setRoot} className="dqt-root" data-layout={layout ?? undefined} data-rail={railShown ? 'shown' : 'hidden'} data-animate={settled || undefined}
     onTransitionEnd={event => { if (event.target === event.currentTarget && event.propertyName === 'grid-template-columns') rail.settle(); }}
-    onKeyDown={event => { if (event.key === 'Escape' && viewing && !event.defaultPrevented && !(event.target as Element).closest('dialog')) c.showCurrent(); }}>
+    onKeyDown={event => {
+      if (event.key === 'Escape' && viewing && !event.defaultPrevented && !(event.target as Element).closest('dialog')) c.showCurrent();
+      // Ctrl+Z brings back the record just deleted, except in text fields, where it undoes typing.
+      else if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'z' && undoable && !(event.target as Element).closest('textarea, input, dialog')) { event.preventDefault(); undo(); }
+    }}>
     <style>{css}</style>
     <LayerContext.Provider value={root}>
       {rail.value && <div className="dqt-rail-slot"><HistoryRail c={c} history={s.history} loaded={s.loaded} loadingMore={s.loadingMore} viewingId={viewing?.id} currentId={s.current?.id}
         currentStatus={s.current?.status} running={running} busy={busy} overlay={!wide} leaving={rail.leaving} onExited={rail.settle}
-        onPick={pick} onCollapse={toggleRail} onDelete={askDelete} onDetails={showDetails} /></div>}
+        onPick={pick} onCollapse={toggleRail} onDelete={remove} onRefill={refill} onDetails={showDetails} /></div>}
       {rail.value && !wide && <button type="button" className="dqt-scrim" data-leaving={rail.leaving || undefined} aria-label="关闭历史记录" onClick={() => setRailOverlay(false)} />}
       <main className="dqt-main">
         <TopBar c={c} viewing={viewing} current={s.current} railShown={railShown} total={s.history.total} running={running} busy={busy} loaded={s.loaded}
-          onToggleRail={toggleRail} onSettings={openSettings} onDelete={askDelete} onDetails={showDetails} />
+          onToggleRail={toggleRail} onSettings={openSettings} onDelete={remove} onDetails={showDetails} />
         {!s.loaded ? <div className="dqt-boot" role="status">{s.error ? <><CircleAlert /><p>{s.error}</p>
           <button type="button" className="dqt-button dqt-button-secondary" onClick={() => void c.reload().catch(c.report)}>重试</button></>
           : <><LoaderCircle className="dqt-spin" /><p>正在打开翻译…</p></>}</div> : <>
@@ -189,15 +212,13 @@ export function Page({ controller: c }: { controller: Controller }) {
           </div>
         </>}
       </main>
-      <Toast message={sheet ? '' : s.notice} onDismiss={c.dismissNotice} />
+      <Toast message={sheet ? '' : s.notice} action={undoable ? { label: '撤销', onSelect: undo } : undefined} onDismiss={c.dismissNotice} />
       {sheet && s.settings && <SettingsSheet c={c} settings={s.settings} defaultPrompt={s.defaultPrompt} total={s.history.total} running={running} busy={busy}
         draft={promptDraft} onDraft={setPromptDraft} onClose={() => setSheet(false)} onMigrate={() => setModal({ kind: 'migrate' })} onClear={() => setModal({ kind: 'clear' })} />}
       {modal?.kind === 'migrate' && s.settings && <MigrateDialog c={c} current={s.settings.directory} onClose={closeModal} onDone={() => { setModal(null); setSheet(false); }} />}
       {modal?.kind === 'clear' && <ConfirmDialog title="清空全部历史记录？" confirm="确认清空" onClose={closeModal}
         body={`将删除全部 ${s.history.total.toLocaleString()} 条翻译记录。提示词、模型和保存位置设置会保留。此操作无法撤销。`}
         onConfirm={async () => { await c.perform(() => c.clear(), true); setSheet(false); }} />}
-      {modal?.kind === 'delete' && <ConfirmDialog title="删除这条记录？" confirm="确认删除" onClose={closeModal}
-        body="将删除这条记录的原文、译文和翻译信息。此操作无法撤销。" onConfirm={() => c.perform(() => c.remove(modal.id), true)} />}
       {/* The current run stays live in its dialog: usage arrives with the final event. */}
       {modal?.kind === 'details' && <DetailsDialog record={s.current?.id === modal.record.id ? s.current : modal.record} onClose={closeModal} />}
     </LayerContext.Provider>

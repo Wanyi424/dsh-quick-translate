@@ -12,6 +12,8 @@ const owned = (name: string) => name.endsWith('.json') && ID.test(name.slice(0, 
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 /** One-line list label; the full text stays in the record file. */
 const line = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, 80);
+/** The shape of every record file. Anything else is refused, whether read from disk or handed back to undo a delete. */
+const wellFormed = (record: Translation | null, id: string) => !!record && record.id === id && typeof record.source === 'string' && typeof record.result === 'string' && typeof record.prompt === 'string' && typeof record.createdAt === 'string' && typeof record.model === 'string' && typeof record.provider === 'string' && typeof record.modelName === 'string' && ['running', 'completed', 'stopped', 'failed', 'interrupted'].includes(record.status);
 export async function atomicText(file: string, text: string) {
   const temp = `${file}.${randomUUID()}.tmp`;
   try {
@@ -107,7 +109,7 @@ export class Store {
     const file = this.file(id), stat = await lstat(file);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 2 * 1024 * 1024) throw new Error('记录文件无效或过大。');
     const record = JSON.parse(await readFile(file, 'utf8')) as Translation;
-    if (!record || record.id !== id || typeof record.source !== 'string' || typeof record.result !== 'string' || typeof record.prompt !== 'string' || typeof record.createdAt !== 'string' || typeof record.model !== 'string' || typeof record.provider !== 'string' || typeof record.modelName !== 'string' || !['running', 'completed', 'stopped', 'failed', 'interrupted'].includes(record.status)) throw new Error('记录文件格式无效。');
+    if (!wellFormed(record, id)) throw new Error('记录文件格式无效。');
     return record;
   }
   read(id: string, activeId?: string) {
@@ -142,8 +144,19 @@ export class Store {
       return { items, total: files.length, next: offset + 25 < files.length ? offset + 25 : null, warnings };
     });
   }
+  /** Returns the deleted record, so the page can offer to put it back. */
   delete(id: string) {
-    return this.serial(async () => { await this.readRecord(id); await unlink(this.file(id)); });
+    return this.serial(async () => { const record = await this.readRecord(id); await unlink(this.file(id)); return record; });
+  }
+  /** Undoes a delete: writes the record back exactly as it was, never over an existing file. */
+  restore(record: Translation) {
+    return this.serial(async () => {
+      const file = this.file(record?.id);
+      if (!wellFormed(record, record.id)) throw new Error('记录格式无效，无法恢复。');
+      await this.ensureDirectory();
+      try { await lstat(file); throw new Error('这条记录已经存在，无需恢复。'); } catch (error) { if (!missing(error)) throw error; }
+      await atomicJson(file, record);
+    });
   }
   clear() {
     return this.serial(async () => {
